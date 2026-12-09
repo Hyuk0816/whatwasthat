@@ -2,7 +2,7 @@
 
 ## Overview
 
-WWT provides an MCP (Model Context Protocol) server for integration with Claude Code, Gemini CLI, and Codex CLI. After `wwt setup`, LLMs can search conversation logs using natural language.
+WWT provides an MCP (Model Context Protocol) server for integration with Claude Code, agy (Antigravity), and Codex CLI. After `wwt setup`, LLMs can search conversation logs using natural language.
 
 **Server Info**
 - Name: `whatwasthat`
@@ -34,7 +34,7 @@ def search_memory(
 | `query` | str | Yes | Search query (natural language) |
 | `project` | str | No | Project name filter (fuzzy match) |
 | `cwd` | str | No | Current working directory (auto-detect project name) |
-| `source` | str | No | Platform filter: `"claude-code"`, `"gemini-cli"`, `"codex-cli"` |
+| `source` | str | No | Platform filter: `"claude-code"`, `"agy"`, `"codex-cli"` |
 | `git_branch` | str | No | Git branch filter |
 
 **Filter Logic**
@@ -81,13 +81,13 @@ Output:
 ```
 LLM: search_memory(
   query="JWT 인증",
-  source="gemini-cli"
+  source="agy"
 )
 
 Output:
 1개 세션에서 관련 기억을 찾았습니다:
 
-1. auth-service (main) [gemini-cli] (점수: 0.88)
+1. auth-service (main) [agy] (점수: 0.88)
    [user]: JWT 토큰 갱신 로직 구현해줘
    [assistant]: refreshToken을 httpOnly 쿠키에...
 ```
@@ -129,7 +129,7 @@ Output:
 **When to Use**
 
 - User mentions specific project: use `project`
-- User mentions specific platform (Claude/Gemini/Codex): use `source`
+- User mentions specific platform (Claude/agy/Codex): use `source`
 - User mentions specific branch: use `git_branch`
 - User mentions multiple filters: combine them (AND logic)
 - User provides cwd in context: use `cwd` for auto-detection
@@ -214,7 +214,7 @@ Output:
    [user]: Dockerfile 최적화 좀 해줘
    [assistant]: multi-stage build로 변경하면 이미지 크기를 70%...
 
-2. infra (devops) [gemini-cli] (점수: 0.85)
+2. infra (devops) [agy] (점수: 0.85)
    [user]: CI/CD 파이프라인에서 빌드 시간 줄이는 법
    [assistant]: Docker layer 캐싱과 BuildKit을...
 
@@ -234,7 +234,7 @@ Output:
    [user]: PostgreSQL 쿼리 성능 개선해줄래?
    [assistant]: 인덱스를 composite key로...
 
-2. data-pipeline (main) [gemini-cli] (점수: 0.82)
+2. data-pipeline (main) [agy] (점수: 0.82)
    [user]: 데이터베이스 마이그레이션 시 인덱스 최적화 필요
    [assistant]: B-tree 인덱스 선택이 중요합니다...
 ```
@@ -441,7 +441,7 @@ Output:
 
 **Behavior**
 
-- Auto-detects file format (Claude Code JSONL, Gemini JSON/JSONL, Codex JSONL)
+- Auto-detects file format (Claude Code JSONL, agy JSONL, Codex JSONL)
 - Skips duplicate chunks (same session_id + turn_count)
 - Defers BM25 rebuild for bulk ingest (auto-rebuild at end)
 - Thread-safe (can be called multiple times)
@@ -522,12 +522,13 @@ After `wwt setup`, the MCP server is automatically registered:
 }
 ```
 
-**Gemini CLI** (`~/.gemini/mcp_servers.json`)
+**agy / Antigravity** (`~/.gemini/config/mcp_config.json`)
 ```json
 {
   "mcpServers": {
     "whatwasthat": {
-      "command": "wwt-mcp"
+      "command": "wwt-mcp",
+      "args": []
     }
   }
 }
@@ -550,8 +551,8 @@ After `wwt setup`, the MCP server is automatically registered:
 # Claude Code
 claude mcp list
 
-# Gemini CLI
-gemini mcp list
+# agy (Antigravity)
+cat ~/.gemini/config/mcp_config.json
 
 # Codex CLI
 codex mcp list
@@ -567,8 +568,8 @@ If `wwt setup` fails, register manually:
 # Claude Code
 claude mcp add whatwasthat --scope user -- wwt-mcp
 
-# Gemini CLI
-gemini mcp add whatwasthat wwt-mcp --scope user
+# agy (Antigravity) — add whatwasthat entry to ~/.gemini/config/mcp_config.json
+wwt setup
 
 # Codex CLI
 codex mcp add whatwasthat -- wwt-mcp
@@ -614,7 +615,7 @@ Translation:
 
 **Causes**
 - File is not `.jsonl` or `.json`
-- File format not recognized (not Claude/Gemini/Codex)
+- File format not recognized (not Claude/agy/Codex)
 - File is empty or corrupted
 
 **Resolution**

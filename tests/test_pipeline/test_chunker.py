@@ -118,11 +118,11 @@ class TestChunkMetadata:
     def test_chunk_receives_source_from_meta(self):
         meta = SessionMeta(
             session_id="s1", project="proj", project_path="/p",
-            git_branch="main", started_at=datetime(2026, 4, 5), source="gemini-cli"
+            git_branch="main", started_at=datetime(2026, 4, 5), source="agy"
         )
         turns = _make_turns([("user", _LONG_USER), ("assistant", _LONG_ASST)])
         _spans, chunks = chunk_turns(turns, session_id="s1", meta=meta)
-        assert all(chunk.source == "gemini-cli" for chunk in chunks)
+        assert all(chunk.source == "agy" for chunk in chunks)
 
     def test_chunk_receives_timestamp_from_meta(self):
         meta = SessionMeta(

@@ -63,10 +63,10 @@ class TestVectorStore:
         store = VectorStore(tmp_data_dir / "vector")
         store.initialize()
         chunk = Chunk(id="t1", session_id="s1", turns=[],
-                      raw_text="test content " * 20, source="gemini-cli")
+                      raw_text="test content " * 20, source="agy")
         store.upsert_chunks([chunk])
         result = store._get_collection().get(ids=["t1"], include=["metadatas"])
-        assert result["metadatas"][0]["source"] == "gemini-cli"
+        assert result["metadatas"][0]["source"] == "agy"
 
     def test_search_with_source_filter(self, tmp_data_dir):
         store = VectorStore(tmp_data_dir / "vector")
@@ -75,11 +75,11 @@ class TestVectorStore:
             Chunk(id="ch1", session_id="s1", turns=[], project="proj",
                   raw_text="DB는 Kuzu를 선택", git_branch="main", source="claude-code"),
             Chunk(id="ch2", session_id="s2", turns=[], project="proj",
-                  raw_text="DB는 PostgreSQL 선택", git_branch="main", source="gemini-cli"),
+                  raw_text="DB는 PostgreSQL 선택", git_branch="main", source="agy"),
         ]
         store.upsert_chunks(chunks)
-        results = store.search("DB 선택", top_k=5, source="gemini-cli")
-        assert all(r[2]["source"] == "gemini-cli" for r in results)
+        results = store.search("DB 선택", top_k=5, source="agy")
+        assert all(r[2]["source"] == "agy" for r in results)
 
     def test_upsert_initializes_access_count_zero(self, tmp_data_dir):
         from whatwasthat.models import Chunk, Turn

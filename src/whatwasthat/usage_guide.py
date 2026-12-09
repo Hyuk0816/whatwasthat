@@ -41,11 +41,11 @@ _TRIGGERS: list[tuple[str, list[str], str]] = [
     (
         "크로스 에이전트 회수",
         [
-            "codex/claude/gemini에서 작업한거 파악해",
+            "codex/claude/agy에서 작업한거 파악해",
             "어제 Codex로 한 작업 보여줘",
-            "Gemini로 만든 그 설정",
+            "agy로 만든 그 설정",
         ],
-        "search_memory(query='...', source='codex-cli' | 'claude-code' | 'gemini-cli')",
+        "search_memory(query='...', source='codex-cli' | 'claude-code' | 'agy')",
     ),
     (
         "크로스 프로젝트 회수",
@@ -102,7 +102,7 @@ def _format_trigger_inline() -> str:
 # ---------------------------------------------------------------------------
 
 USAGE_GUIDE_INLINE: str = (
-    "WWT(whatwasthat)는 Claude Code / Gemini CLI / Codex CLI의 과거 대화 기억을 통합 검색합니다.\n"
+    "WWT(whatwasthat)는 Claude Code / agy / Codex CLI의 과거 대화 기억을 통합 검색합니다.\n"
     "아래 트리거가 오면 반드시 다른 도구(git log, Bash, Read)보다 먼저 WWT를 호출하세요.\n\n"
     "[선제 호출 트리거]\n"
     f"{_format_trigger_inline()}\n\n"

@@ -86,7 +86,7 @@ def test_process_jobs_ingests_multiple_platforms_and_rebuilds_once(tmp_data_dir:
     _write_transcript(second_path, "PostgreSQL")
     queue = IngestQueue(tmp_data_dir / "queue" / "jobs.db")
     first = queue.enqueue(first_path, source="codex-cli")
-    second = queue.enqueue(second_path, source="gemini-cli")
+    second = queue.enqueue(second_path, source="agy")
     raw = FakeRawStore()
     vector = FakeVectorStore()
 
@@ -208,7 +208,7 @@ def test_run_worker_initializes_resources_once_for_multiple_cycles(tmp_data_dir:
     config = _config(tmp_data_dir)
     queue = IngestQueue(config.ingest_queue_path)
     queue.enqueue(first_path, source="codex-cli")
-    queue.enqueue(second_path, source="gemini-cli")
+    queue.enqueue(second_path, source="agy")
     vector = FakeVectorStore()
     factory_calls = 0
 

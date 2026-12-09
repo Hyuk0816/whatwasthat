@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import unquote, urlparse
 
 from whatwasthat.models import SessionMeta, Turn
 
@@ -249,235 +251,262 @@ class ClaudeCodeParser:
         return {f.stem: f for f in sorted(directory.rglob("*.jsonl")) if self.can_parse(f)}
 
 
-# Role 정규화 매핑 (Gemini → 내부 표준)
-_GEMINI_ROLE_MAP: dict[str, str] = {
-    "model": "assistant",
-    "gemini": "assistant",
-    "user": "user",
+# Antigravity (agy) 트랜스크립트 파싱 상수
+_AGY_STEP_TYPES: set[str] = {
+    "USER_INPUT",
+    "PLANNER_RESPONSE",
+    "GENERIC",
+    "SYSTEM_MESSAGE",
+    "ERROR_MESSAGE",
+    "CHECKPOINT",
 }
+_AGY_SOURCES: set[str] = {"USER_EXPLICIT", "MODEL", "SYSTEM"}
+_AGY_TURN_ROLE_MAP: dict[str, str] = {
+    "USER_INPUT": "user",
+    "PLANNER_RESPONSE": "assistant",
+}
+_AGY_STRIP_BLOCK_RE = re.compile(
+    r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>[\s\S]*?</\1>",
+    re.IGNORECASE,
+)
+_AGY_USER_REQUEST_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
 
 
-class GeminiCliParser:
-    """Gemini CLI 대화 로그 파서 (JSON + JSONL 지원)."""
+def _clean_agy_text(text: str, role: str) -> str:
+    """Antigravity USER_INPUT의 메타데이터/래퍼 태그를 제거."""
+    if role != "user":
+        return text
+    cleaned = _AGY_STRIP_BLOCK_RE.sub("", text)
+    cleaned = _AGY_USER_REQUEST_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _resolve_agy_transcript_path(file_path: Path) -> Path:
+    """compact transcript.jsonl 대신 형제 transcript_full.jsonl이 있으면 우선 사용."""
+    if file_path.name == "transcript.jsonl":
+        full_path = file_path.with_name("transcript_full.jsonl")
+        try:
+            if full_path.is_file() and full_path.stat().st_size > 0:
+                return full_path
+        except OSError:
+            pass
+    return file_path
+
+
+def _extract_agy_session_id(file_path: Path) -> str:
+    """Antigravity transcript 경로에서 conversation ID를 추출."""
+    if file_path.stem in ("transcript", "transcript_full"):
+        parents = file_path.parents
+        if (
+            len(parents) >= 3
+            and file_path.parent.name == "logs"
+            and parents[1].name == ".system_generated"
+            and parents[2].name
+        ):
+            return parents[2].name
+        if file_path.parent.name and file_path.parent.name not in (
+            "/",
+            ".",
+            "logs",
+            ".system_generated",
+        ):
+            return file_path.parent.name
+    return file_path.stem
+
+
+def _find_agy_summaries_db(file_path: Path) -> Path | None:
+    """트랜스크립트 상위 디렉토리에서 conversation_summaries.db 탐색."""
+    for parent in list(file_path.parents)[:6]:
+        candidate = parent / "conversation_summaries.db"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _lookup_agy_workspace(file_path: Path, session_id: str) -> tuple[str, str]:
+    """conversation_summaries.db에서 (project, project_path) 메타데이터 조회."""
+    db_path = _find_agy_summaries_db(file_path)
+    if db_path is None:
+        return "", ""
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            row = conn.execute(
+                "SELECT workspace_uris FROM conversation_summaries "
+                "WHERE conversation_id = ? LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return "", ""
+
+    if not row or not row[0]:
+        return "", ""
+
+    try:
+        uris = json.loads(row[0])
+    except (json.JSONDecodeError, TypeError):
+        return "", ""
+
+    if not isinstance(uris, list):
+        return "", ""
+
+    for uri in uris:
+        if not isinstance(uri, str) or not uri.strip():
+            continue
+        if uri.startswith("file://"):
+            decoded = unquote(urlparse(uri).path).rstrip("/")
+        else:
+            decoded = uri.strip().rstrip("/")
+        if decoded:
+            return Path(decoded).name, decoded
+
+    return "", ""
+
+
+class AgyParser:
+    """Antigravity (agy) JSONL 대화 로그 파서."""
 
     @property
     def source(self) -> str:
-        return "gemini-cli"
+        return "agy"
 
     def can_parse(self, file_path: Path) -> bool:
-        if file_path.suffix == ".json":
-            return self._can_parse_json(file_path)
-        if file_path.suffix == ".jsonl":
-            return self._can_parse_jsonl(file_path)
-        return False
-
-    def _can_parse_json(self, file_path: Path) -> bool:
-        """JSON 포맷: 최상위에 "messages" + "sessionId" 키가 있으면 Gemini."""
-        try:
-            with file_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-            return isinstance(data, dict) and "messages" in data and "sessionId" in data
-        except (json.JSONDecodeError, OSError):
+        if file_path.suffix != ".jsonl":
             return False
-
-    def _can_parse_jsonl(self, file_path: Path) -> bool:
-        """JSONL 포맷: session_metadata 또는 Gemini 형식 턴 감지."""
         try:
+            checked = 0
             with file_path.open("r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
+                    checked += 1
                     obj = json.loads(line)
-                    # session_metadata → Gemini 확정
-                    if obj.get("type") == "session_metadata":
-                        return True
-                    # Claude Code는 "message" 키를 가짐 → 제외
-                    if "message" in obj:
+                    if not isinstance(obj, dict):
+                        return False
+                    if "message" in obj or "sessionId" in obj:
                         return False
                     obj_type = obj.get("type", "")
-                    # Gemini JSONL: type in (user, gemini) AND content가 list
-                    if obj_type in ("user", "gemini") and isinstance(
-                        obj.get("content"), list
+                    if obj_type in ("session_meta", "event_msg"):
+                        return False
+                    if obj_type in _AGY_STEP_TYPES and (
+                        "step_index" in obj or obj.get("source") in _AGY_SOURCES
                     ):
                         return True
+                    if checked >= 10:
+                        break
             return False
         except (json.JSONDecodeError, OSError):
             return False
 
     def parse_turns(self, file_path: Path) -> list[Turn]:
-        if file_path.suffix == ".json":
-            return self._parse_json(file_path)
-        if file_path.suffix == ".jsonl":
-            return self._parse_jsonl(file_path)
-        return []
-
-    def _parse_json(self, file_path: Path) -> list[Turn]:
-        """Gemini JSON 포맷 파싱: messages[].type + messages[].content (plain string) 추출."""
+        target = _resolve_agy_transcript_path(file_path)
         turns: list[Turn] = []
-        try:
-            with file_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        if not target.exists() or target.stat().st_size == 0:
             return turns
 
-        for entry in data.get("messages", []):
-            entry_type = entry.get("type", "")
-            # "info", "error" 타입은 제외
-            if entry_type not in ("user", "gemini"):
-                continue
-
-            role = _GEMINI_ROLE_MAP.get(entry_type, entry_type)
-            text = entry.get("content", "")
-            if not isinstance(text, str) or not text:
-                continue
-
-            code_blocks = _extract_code_blocks(text)
-            raw_text = _make_raw_text(text)
-            search_text = _make_search_text(text, role)
-            if not search_text and code_blocks:
-                search_text = raw_text[:_MAX_SEARCH_TEXT_LEN]
-            if _is_meaningful(search_text, role=role) or code_blocks:
-                ts_str = entry.get("timestamp")
-                timestamp: datetime | None = None
-                if ts_str:
-                    try:
-                        timestamp = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except ValueError:
-                        timestamp = None
-                turns.append(
-                    Turn(
-                        role=role,
-                        raw_text=raw_text,
-                        search_text=search_text,
-                        timestamp=timestamp,
-                        source=self.source,
-                        code_snippets=code_blocks,
-                    )
-                )
-
-        return turns
-
-    def _parse_jsonl(self, file_path: Path) -> list[Turn]:
-        """Gemini JSONL 포맷 파싱: type in (user, gemini) + content[].text 추출."""
-        turns: list[Turn] = []
         try:
-            with file_path.open("r", encoding="utf-8") as f:
+            with target.open("r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
-                    obj_type = obj.get("type", "")
-                    if obj_type not in ("user", "gemini"):
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
                         continue
 
-                    role = _GEMINI_ROLE_MAP.get(obj_type, obj_type)
-
-                    # content 배열에서 text 추출
-                    text_parts: list[str] = []
-                    for item in obj.get("content", []):
-                        if isinstance(item, dict) and "text" in item:
-                            text_parts.append(item["text"])
-
-                    if not text_parts:
+                    role = _AGY_TURN_ROLE_MAP.get(obj.get("type", ""))
+                    if role is None:
                         continue
 
-                    text = "\n".join(text_parts)
+                    raw_content = obj.get("content", "")
+                    if not isinstance(raw_content, str) or not raw_content:
+                        continue
+
+                    text = _clean_agy_text(raw_content, role)
+                    if not text:
+                        continue
+
                     code_blocks = _extract_code_blocks(text)
                     raw_text = _make_raw_text(text)
                     search_text = _make_search_text(text, role)
                     if not search_text and code_blocks:
                         search_text = raw_text[:_MAX_SEARCH_TEXT_LEN]
                     if _is_meaningful(search_text, role=role) or code_blocks:
+                        timestamp: datetime | None = None
+                        ts_str = obj.get("created_at")
+                        if isinstance(ts_str, str) and ts_str:
+                            try:
+                                timestamp = datetime.fromisoformat(
+                                    ts_str.replace("Z", "+00:00")
+                                )
+                            except ValueError:
+                                timestamp = None
                         turns.append(
                             Turn(
                                 role=role,
                                 raw_text=raw_text,
                                 search_text=search_text,
+                                timestamp=timestamp,
                                 source=self.source,
                                 code_snippets=code_blocks,
                             )
                         )
-        except (json.JSONDecodeError, OSError):
+        except OSError:
             pass
 
         return turns
 
     def parse_meta(self, file_path: Path) -> SessionMeta | None:
-        if file_path.suffix == ".json":
-            return self._parse_meta_json(file_path)
-        if file_path.suffix == ".jsonl":
-            return self._parse_meta_jsonl(file_path)
-        return None
-
-    def _parse_meta_json(self, file_path: Path) -> SessionMeta | None:
-        """JSON 포맷에서 메타데이터 추출 (최상위 sessionId, startTime 필드 사용)."""
-        try:
-            with file_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        target = _resolve_agy_transcript_path(file_path)
+        if not target.exists() or target.stat().st_size == 0:
             return None
 
-        turns = self._parse_json(file_path)
+        turns = self.parse_turns(file_path)
         if not turns:
             return None
 
-        session_id: str = data.get("sessionId") or file_path.stem
-
-        start_time_str: str | None = data.get("startTime")
-        started_at: datetime
-        if start_time_str:
-            try:
-                started_at = datetime.fromisoformat(start_time_str.replace("Z", "+00:00"))
-            except ValueError:
-                started_at = datetime.now(timezone.utc)
-        else:
-            started_at = datetime.now(timezone.utc)
-
-        return SessionMeta(
-            session_id=session_id,
-            project="",
-            project_path="",
-            git_branch="",
-            started_at=started_at,
-            turn_count=len(turns),
-            source=self.source,
-        )
-
-    def _parse_meta_jsonl(self, file_path: Path) -> SessionMeta | None:
-        """JSONL 포맷에서 session_metadata 행으로부터 메타데이터 추출."""
-        session_id: str | None = None
         started_at: datetime | None = None
-
         try:
-            with file_path.open("r", encoding="utf-8") as f:
+            with target.open("r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
-                    if obj.get("type") == "session_metadata":
-                        session_id = obj.get("sessionId")
-                        start_time = obj.get("startTime")
-                        if start_time:
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    ts_str = obj.get("created_at")
+                    if isinstance(ts_str, str) and ts_str:
+                        try:
                             started_at = datetime.fromisoformat(
-                                start_time.replace("Z", "+00:00")
+                                ts_str.replace("Z", "+00:00")
                             )
-                        break
-        except (json.JSONDecodeError, OSError):
+                            break
+                        except ValueError:
+                            continue
+        except OSError:
             return None
 
-        if not session_id:
-            session_id = file_path.stem
-        if not started_at:
+        if started_at is None:
             started_at = datetime.now(timezone.utc)
 
-        turns = self._parse_jsonl(file_path)
+        session_id = _extract_agy_session_id(file_path)
+        project, project_path = _lookup_agy_workspace(file_path, session_id)
+
         return SessionMeta(
             session_id=session_id,
-            project="",
-            project_path="",
+            project=project,
+            project_path=project_path,
             git_branch="",
             started_at=started_at,
             turn_count=len(turns),
@@ -486,10 +515,20 @@ class GeminiCliParser:
 
     def discover_sessions(self, directory: Path) -> dict[str, Path]:
         results: dict[str, Path] = {}
-        for pattern in ("**/*.json", "**/*.jsonl"):
-            for f in sorted(directory.glob(pattern)):
-                if self.can_parse(f):
-                    results[f.stem] = f
+        antigravity_candidates = sorted(
+            directory.glob("antigravity*/brain/*/.system_generated/logs/transcript*.jsonl")
+        )
+        candidates = antigravity_candidates or sorted(directory.rglob("*.jsonl"))
+        for f in candidates:
+            if not f.is_file() or not self.can_parse(f):
+                continue
+            sid = _extract_agy_session_id(f)
+            existing = results.get(sid)
+            if existing is not None:
+                if f.name == "transcript_full.jsonl" and existing.name != "transcript_full.jsonl":
+                    results[sid] = f
+                continue
+            results[sid] = _resolve_agy_transcript_path(f)
         return results
 
 
@@ -627,7 +666,7 @@ class CodexCliParser:
         return results
 
 
-_PARSERS: list[SessionParser] = [CodexCliParser(), GeminiCliParser(), ClaudeCodeParser()]
+_PARSERS: list[SessionParser] = [CodexCliParser(), AgyParser(), ClaudeCodeParser()]
 
 
 def detect_parser(file_path: Path) -> SessionParser | None:
@@ -636,3 +675,12 @@ def detect_parser(file_path: Path) -> SessionParser | None:
         if parser.can_parse(file_path):
             return parser
     return None
+
+
+def resolve_session_id(file_path: Path, meta: SessionMeta | None = None) -> str:
+    """트랜스크립트 경로와 메타데이터에서 안정적인 session_id를 결정."""
+    if file_path.stem in ("transcript", "transcript_full"):
+        if meta is not None and meta.session_id:
+            return meta.session_id
+        return _extract_agy_session_id(file_path)
+    return file_path.stem

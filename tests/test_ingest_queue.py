@@ -87,7 +87,7 @@ def test_ready_respects_debounce_and_limit(tmp_data_dir: Path):
     queue = IngestQueue(tmp_data_dir / "queue" / "jobs.db", clock=clock)
     first = queue.enqueue(tmp_data_dir / "a.jsonl", source="codex-cli")
     clock.advance(5)
-    queue.enqueue(tmp_data_dir / "b.jsonl", source="gemini-cli")
+    queue.enqueue(tmp_data_dir / "b.jsonl", source="agy")
 
     assert queue.ready(debounce_seconds=15, limit=16) == []
     clock.advance(10)
@@ -99,7 +99,7 @@ def test_summary_reports_pending_and_recent_failures(tmp_data_dir: Path):
     queue = IngestQueue(tmp_data_dir / "queue" / "jobs.db", clock=clock)
     pending = queue.enqueue(tmp_data_dir / "pending.jsonl", source="codex-cli")
     clock.advance(1)
-    failed = queue.enqueue(tmp_data_dir / "failed.jsonl", source="gemini-cli")
+    failed = queue.enqueue(tmp_data_dir / "failed.jsonl", source="agy")
     queue.mark_permanent_failure(failed, "missing")
 
     summary = queue.summary()

@@ -6,7 +6,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-**지원 에이전트:** Claude Code · Gemini CLI · Codex CLI
+**지원 에이전트:** Claude Code · agy (Antigravity) · Codex CLI
 **[English README](README.en.md)**
 
 ---
@@ -18,7 +18,7 @@ WWT는 이 셋을 **모든 에이전트가 읽을 수 있는 하나의 검색 �
 
 ```
 Claude Code ─┐
-Gemini CLI  ─┼──→  로컬 인덱스 1개  ──→  어떤 에이전트도 회수 가능
+agy         ─┼──→  로컬 인덱스 1개  ──→  어떤 에이전트도 회수 가능
 Codex CLI   ─┘
 ```
 
@@ -83,7 +83,7 @@ wwt setup
 | 매 세션마다 에이전트가 망각 | 모든 에이전트에 걸친 영구 기억 |
 | 매 세션마다 컨텍스트를 다시 설명 | 에이전트가 *왜*를 자동으로 회수 |
 | `.md` 파일이 읽히지 않은 채 쌓임 | 대화 자체가 진실의 원천 |
-| Claude는 Gemini가 어제 한 일을 못 봄 | 어떤 에이전트도 다른 에이전트의 기록을 읽음 |
+| Claude는 agy가 어제 한 일을 못 봄 | 어떤 에이전트도 다른 에이전트의 기록을 읽음 |
 
 ## 검색 모드
 
@@ -118,10 +118,10 @@ WWT:                            [claude-code] infra-gateway (main) @ 2026-03-22 
 
 **3. 둘 다 동시에** — *크로스 플랫폼 AND 크로스 프로젝트*
 ```
-사용자 (ml-pipeline 프로젝트, Gemini CLI):  "지난달에 왜 Kafka 빼고 NATS로 갔지?"
-WWT search_decision:                       [claude-code] data-platform @ 2026-03-15 에서 발견
-                                           → Claude가 다른 프로젝트에서 내린 결정을,
-                                             이제 이 프로젝트의 Gemini에서 답변 가능.
+사용자 (ml-pipeline 프로젝트, agy):  "지난달에 왜 Kafka 빼고 NATS로 갔지?"
+WWT search_decision:                [claude-code] data-platform @ 2026-03-15 에서 발견
+                                    → Claude가 다른 프로젝트에서 내린 결정을,
+                                      이제 이 프로젝트의 agy에서 답변 가능.
 ```
 
 ## 자주 쓰는 기억일수록 오래 남는다
@@ -145,7 +145,15 @@ pip install whatwasthat              # pip
 uv tool install whatwasthat          # uv (권장)
 ```
 
-그 다음 `wwt setup` 한 번. 머신에 이미 설치된 모든 에이전트(Claude Code, Gemini CLI, Codex CLI)에 MCP 서버를 등록하고 자동 캡처 Hook을 설치합니다. 여러 번 실행해도 안전합니다.
+그 다음 `wwt setup` 한 번. 머신에 이미 설치된 모든 에이전트(Claude Code, agy, Codex CLI)에 MCP 서버를 등록하고 자동 캡처 Hook을 설치합니다. 여러 번 실행해도 안전합니다.
+
+특정 벤더만 따로 설정하거나 초기화하려면 `--source` 옵션을 사용할 수 있습니다:
+
+```bash
+wwt setup --source agy                 # agy만 MCP/Hook 등록 + 적재
+wwt reset --source agy --force         # agy 데이터만 초기화 (다른 벤더 유지)
+wwt reset --source gemini-cli --force  # 이전 벤더 데이터만 정리
+```
 
 ## Remote Mode
 

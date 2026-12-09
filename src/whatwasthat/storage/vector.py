@@ -228,6 +228,62 @@ class VectorStore:
         """BM25 인덱스 수동 재구축 — 대량 적재 후 호출."""
         self._build_bm25_index()
 
+    def delete_by_source(
+        self,
+        source: str,
+        *,
+        rebuild_bm25: bool = True,
+    ) -> tuple[int, set[str], set[str]]:
+        """특정 source(플랫폼)에 속한 청크를 모두 삭제.
+
+        Returns:
+            (삭제된 청크 수, 삭제된 span_id 집합, 다른 source에 남지 않은 session_id 집합)
+        """
+        collection = self._get_collection()
+        if collection.count() == 0:
+            return 0, set(), set()
+
+        matched = collection.get(where={"source": source}, include=["metadatas"])
+        ids = list(matched.get("ids") or [])
+        if not ids:
+            return 0, set(), set()
+
+        metas = matched.get("metadatas") or []
+        span_ids = {
+            str(meta["span_id"])
+            for meta in metas
+            if meta and meta.get("span_id")
+        }
+        session_ids = {
+            str(meta["session_id"])
+            for meta in metas
+            if meta and meta.get("session_id")
+        }
+
+        batch_size = 5000
+        for i in range(0, len(ids), batch_size):
+            collection.delete(ids=ids[i : i + batch_size])
+
+        self._project_cache = None
+
+        still_present_sessions: set[str] = set()
+        if session_ids and collection.count() > 0:
+            session_list = list(session_ids)
+            for i in range(0, len(session_list), 500):
+                batch = session_list[i : i + 500]
+                remaining = collection.get(
+                    where={"session_id": {"$in": batch}},
+                    include=["metadatas"],
+                )
+                for meta in remaining.get("metadatas") or []:
+                    if meta and meta.get("session_id"):
+                        still_present_sessions.add(str(meta["session_id"]))
+
+        if rebuild_bm25:
+            self._build_bm25_index()
+
+        return len(ids), span_ids, session_ids - still_present_sessions
+
     def upsert_session_chunks(
         self, session_id: str, chunks: list[Chunk], *, rebuild_bm25: bool = True,
     ) -> int:

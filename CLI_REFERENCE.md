@@ -51,8 +51,15 @@ Initialize WWT with database, hooks, and MCP registration.
 
 **Syntax**
 ```bash
-wwt setup
+wwt setup [--source <platform>] [--with-memory]
 ```
+
+**Options**
+
+| Option | Short | Type | Description |
+|--------|-------|------|-------------|
+| `--source` | `-s` | String | Target only one vendor (`claude-code`, `agy`, `codex-cli`). Omit to configure all installed agents |
+| `--with-memory` | | Flag | Inject WWT usage rules into the selected agent global memory file(s) |
 
 **What it does**
 
@@ -60,7 +67,7 @@ wwt setup
 2. Installs Stop Hook script (`~/.claude/hooks/wwt_auto_ingest.sh`)
 3. Registers Stop Hook in `~/.claude/settings.json`
 4. Registers MCP server globally (if Claude CLI is installed)
-5. Registers Gemini CLI MCP and AfterAgent hook (if Gemini is installed)
+5. Registers agy (Antigravity) MCP (`~/.gemini/config/mcp_config.json`) and Stop hook (`~/.gemini/config/hooks.json`) if installed
 6. Registers Codex CLI MCP and Stop Hook (if Codex is installed)
 7. Auto-ingests existing session logs from all platforms
 
@@ -71,7 +78,7 @@ DB 초기화 중... (최초 실행 시 임베딩 모델 ~470MB 다운로드)
 ✓ Stop Hook 스크립트 설치 완료
 ✓ Stop Hook 등록 완료 (settings.json)
 ✓ MCP 서버 글로벌 등록 완료
-✓ Gemini CLI MCP 서버 등록 완료
+✓ agy MCP 서버 등록 완료
 ✓ Codex CLI MCP 서버 등록 완료
 
 [Claude Code] 120개 세션 적재 중...
@@ -133,7 +140,7 @@ wwt ingest <path> [OPTIONS]
 **Supported Formats**
 
 - Claude Code: `*.jsonl`
-- Gemini CLI: `*.json` (with `messages` array) or `*.jsonl`
+- agy (Antigravity): `transcript_full.jsonl` / `transcript.jsonl` (`USER_INPUT` / `PLANNER_RESPONSE` JSONL)
 - Codex CLI: `*.jsonl` (with `session_meta`)
 - Auto-detected: Parser detects format from file content
 
@@ -210,7 +217,7 @@ wwt remote-ingest --env <name> --date <YYYY-MM-DD> [OPTIONS]
 |--------|------|-------------|
 | `--env <name>` | String | Required. Remote namespace such as `home`, `office` |
 | `--date <YYYY-MM-DD>` | String | Required. Upload only sessions started on that KST date |
-| `--source <platform>` | String | Optional. Restrict to `claude-code`, `gemini-cli`, `codex-cli` |
+| `--source <platform>` | String | Optional. Restrict to `claude-code`, `agy`, `codex-cli` |
 | `--all-projects` | Flag | Skip current-project filter and upload every matching project |
 
 **Environment**
@@ -283,7 +290,7 @@ wwt search <query> [OPTIONS]
 |--------|-------|------|-------------|
 | `--project <name>` | `-p` | String | Filter by project name (fuzzy match supported) |
 | `--all` | `-a` | Flag | Search across all projects (ignores `--project`) |
-| `--source <platform>` | `-s` | String | Filter by platform: `claude-code`, `gemini-cli`, `codex-cli` |
+| `--source <platform>` | `-s` | String | Filter by platform: `claude-code`, `agy`, `codex-cli` |
 | `--branch <name>` | `-b` | String | Filter by git branch (e.g., `main`, `feature/auth`) |
 | `--mode <mode>` | `-m` | String | Search mode: `decision`, `code` (default: hybrid) |
 
@@ -334,7 +341,7 @@ wwt search "FastAPI" --mode code
 
 Combine filters (AND logic):
 ```bash
-wwt search "캐싱" --project backend --branch feature/cache --source gemini-cli
+wwt search "캐싱" --project backend --branch feature/cache --source agy
 ```
 
 **Output Format**
@@ -350,7 +357,7 @@ wwt search "캐싱" --project backend --branch feature/cache --source gemini-cli
      [user]: 캐시 무효화 정책 어떻게 할까?
      [assistant]: pub/sub 패턴을 사용하면 좋습니다...
 
-  3. infra (main) [gemini-cli] (점수: 0.79)
+  3. infra (main) [agy] (점수: 0.79)
      [user]: 캐시 레이어 최적화
      [assistant]: Redis Cluster를 사용하면...
 ```
@@ -421,7 +428,7 @@ Same format as `search`, but results prioritize decision-related content.
 
 ### wwt reset
 
-Delete all ingested data (irreversible).
+Delete ingested data — either everything or a single vendor (`--source`).
 
 **Syntax**
 ```bash
@@ -430,9 +437,10 @@ wwt reset [OPTIONS]
 
 **Options**
 
-| Option | Type | Description |
-|--------|------|-------------|
-| `--force` / `-f` | Flag | Skip confirmation, delete immediately |
+| Option | Short | Type | Description |
+|--------|-------|------|-------------|
+| `--source` | `-s` | String | Reset only one vendor (`claude-code`, `agy`, `codex-cli`, or a legacy source like `gemini-cli`). Preserves other vendors |
+| `--force` | `-f` | Flag | Skip confirmation, delete immediately |
 
 **Default Behavior**
 
@@ -441,7 +449,17 @@ Prompts for confirmation:
 모든 적재 데이터를 삭제합니다. 계속할까요? [y/N]:
 ```
 
-**With --force**
+**Per-Vendor Reset & Re-ingest**
+
+```bash
+wwt reset --source agy --force
+wwt setup --source agy
+
+# Remove legacy vendor data without touching other vendors
+wwt reset --source gemini-cli --force
+```
+
+**With --force (Full Reset)**
 
 ```bash
 wwt reset --force
@@ -521,22 +539,18 @@ Hook runs when session stops:
 
 Log: `~/.wwt/ingest.log`
 
-### Gemini CLI (AfterAgent Hook)
+### agy / Antigravity (Stop Hook)
 
-Hook runs after agent completes:
+Hook runs when execution loop terminates:
 
 ```
-~/.gemini/settings.json:
+~/.gemini/config/hooks.json:
 {
-  "hooks": {
-    "AfterAgent": [{
-      "matcher": "*",
-      "hooks": [{
-        "type": "command",
-        "command": "bash ~/.wwt/hooks/gemini_ingest.sh",
-        "name": "wwt-ingest",
-        "timeout": 60000
-      }]
+  "wwt-ingest": {
+    "Stop": [{
+      "type": "command",
+      "command": "bash ~/.wwt/hooks/agy_ingest.sh",
+      "timeout": 15
     }]
   }
 }
@@ -674,7 +688,7 @@ wwt setup
    wwt setup
    ```
 
-3. Restart Claude Code or Gemini CLI
+3. Restart Claude Code or agy
 
 4. Check log:
    ```bash
@@ -687,7 +701,7 @@ wwt setup
    ```bash
    claude mcp list
    # or
-   gemini mcp list
+   cat ~/.gemini/config/mcp_config.json
    ```
 
 2. Re-register if missing:
@@ -695,7 +709,7 @@ wwt setup
    wwt setup
    ```
 
-3. Restart Claude Code / Gemini CLI
+3. Restart Claude Code / agy
 
 ### Permission Denied
 

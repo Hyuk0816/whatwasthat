@@ -80,6 +80,18 @@ class RemoteIngestCheckpointStore:
                 (env, source, original_session_id, transcript_hash, pipeline_version),
             )
 
+    def delete_by_source(self, source: str) -> int:
+        """특정 source(플랫폼)의 원격 ingest 체크포인트를 모두 삭제."""
+        if not self._db_path.exists():
+            return 0
+        self.initialize()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM remote_ingest_checkpoints WHERE source = ?",
+                (source,),
+            )
+        return cursor.rowcount
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
         conn.row_factory = sqlite3.Row

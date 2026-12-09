@@ -191,6 +191,18 @@ class IngestQueue:
             ).fetchone()
         return row is not None
 
+    def delete_by_source(self, source: str) -> int:
+        """특정 source(플랫폼)의 대기/실패 큐 작업을 모두 삭제."""
+        if not self.db_path.exists():
+            return 0
+        self.initialize()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM ingest_jobs WHERE source = ?",
+                (source,),
+            )
+        return cursor.rowcount
+
     def summary(self, *, error_limit: int = 5) -> QueueSummary:
         self.initialize()
         with self._connect() as conn:

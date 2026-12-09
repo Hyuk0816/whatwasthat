@@ -141,7 +141,7 @@ def _bulk_ingest_directory(
     """
     # Late imports to avoid circular dependencies and keep cold-import cheap.
     from whatwasthat.pipeline.chunker import chunk_turns
-    from whatwasthat.pipeline.parser import detect_parser
+    from whatwasthat.pipeline.parser import detect_parser, resolve_session_id
     from whatwasthat.storage.raw_store import RawSpanStore
 
     if raw_store is None:
@@ -160,7 +160,17 @@ def _bulk_ingest_directory(
     files: list[Path] = []
     for pattern in patterns:
         files.extend(directory.glob(pattern))
-    files = sorted({f for f in files if f.is_file()})
+    raw_files = sorted({f for f in files if f.is_file()})
+    raw_file_set = set(raw_files)
+    files = []
+    for f in raw_files:
+        if f.name == "transcript.jsonl":
+            full_sibling = f.with_name("transcript_full.jsonl")
+            if full_sibling in raw_file_set or (
+                full_sibling.is_file() and full_sibling.stat().st_size > 0
+            ):
+                continue
+        files.append(f)
 
     if not files:
         typer.echo(
@@ -175,6 +185,7 @@ def _bulk_ingest_directory(
     all_spans: list = []
     all_chunks: list = []
     session_count = 0
+    seen_sessions: set[str] = set()
     parse_start = time.monotonic()
 
     for i, f in enumerate(files, 1):
@@ -185,9 +196,13 @@ def _bulk_ingest_directory(
         if not turns:
             continue
         meta = parser.parse_meta(f)
-        spans, chunks = chunk_turns(turns, session_id=f.stem, meta=meta)
+        session_id = resolve_session_id(f, meta)
+        if session_id in seen_sessions:
+            continue
+        spans, chunks = chunk_turns(turns, session_id=session_id, meta=meta)
         if not chunks:
             continue
+        seen_sessions.add(session_id)
         all_spans.extend(spans)
         all_chunks.extend(chunks)
         session_count += 1
@@ -300,73 +315,118 @@ exit 0
     return script
 
 
-def _install_gemini_hook(hooks_dir: Path) -> Path:
-    """Gemini CLI AfterAgent hook 스크립트 생성."""
+def _install_agy_hook(hooks_dir: Path) -> Path:
+    """Antigravity (agy) Stop hook 스크립트 생성.
+
+    Antigravity Stop payload (camelCase protojson):
+      conversationId, transcriptPath, cwd, workspacePaths, hookEventName, ...
+    """
     import shutil
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    script = hooks_dir / "gemini_ingest.sh"
+    script = hooks_dir / "agy_ingest.sh"
     wwt_path = shutil.which("wwt") or "wwt"
     script.write_text(f"""#!/bin/bash
 INPUT=$(cat)
-echo '{{"decision": "allow"}}'
+echo '{{}}'
 LOG="$HOME/.wwt/ingest.log"
 TS=$(TZ=Asia/Seoul date +%Y-%m-%dT%H:%M:%S%z)
 
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
-TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty')
+SESSION_ID=$(echo "$INPUT" | jq -r '.conversationId // empty')
+TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcriptPath // empty')
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 PROJECT=$(basename "$CWD")
 
 if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
-    echo "$TS source=gemini-cli project=$PROJECT" \
+    echo "$TS source=agy project=$PROJECT" \
          "session=$SESSION_ID status=skip_no_transcript" \
          "reason=missing_or_invalid_transcript" >> "$LOG"
     exit 0
 fi
 
-{wwt_path} enqueue "$TRANSCRIPT_PATH" --source gemini-cli >> "$LOG" 2>&1
+{wwt_path} enqueue "$TRANSCRIPT_PATH" --source agy >> "$LOG" 2>&1
 exit 0
 """)
     script.chmod(0o755)
     return script
 
 
-def _register_gemini_hook(settings_path: Path) -> bool:
-    """~/.gemini/settings.json에 AfterAgent hook 등록."""
+def _register_agy_hook(hooks_path: Path) -> bool:
+    """~/.gemini/config/hooks.json에 Antigravity Stop hook 등록."""
     import json
-    if settings_path.exists():
-        settings = json.loads(settings_path.read_text())
+    if hooks_path.exists():
+        hooks_cfg = json.loads(hooks_path.read_text())
     else:
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings = {}
+        hooks_path.parent.mkdir(parents=True, exist_ok=True)
+        hooks_cfg = {}
 
-    hooks = settings.setdefault("hooks", {})
-    after_hooks = hooks.setdefault("AfterAgent", [])
-
-    hook_cmd = "bash ~/.wwt/hooks/gemini_ingest.sh"
+    hook_cmd = "bash ~/.wwt/hooks/agy_ingest.sh"
     already = any(
-        hook_cmd in h.get("command", "")
-        for entry in after_hooks
-        for h in entry.get("hooks", [])
+        isinstance(spec, dict)
+        and any(
+            isinstance(handler, dict) and hook_cmd in handler.get("command", "")
+            for handler in spec.get("Stop", [])
+        )
+        for spec in hooks_cfg.values()
     )
     if already:
         return False
 
-    after_hooks.append({
-        "matcher": "*",
-        "hooks": [{
-            "type": "command",
-            "command": hook_cmd,
-            "name": "wwt-ingest",
-            "timeout": 60000,
-        }]
+    wwt_spec = hooks_cfg.setdefault("wwt-ingest", {})
+    stop_handlers = wwt_spec.setdefault("Stop", [])
+    stop_handlers.append({
+        "type": "command",
+        "command": hook_cmd,
+        "timeout": 15,
     })
-    settings_path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    hooks_path.write_text(json.dumps(hooks_cfg, indent=2, ensure_ascii=False) + "\n")
     return True
+
+
+def _register_agy_mcp(mcp_config_path: Path, wwt_mcp_path: str) -> bool:
+    """~/.gemini/config/mcp_config.json에 whatwasthat MCP 서버 등록."""
+    import json
+    if mcp_config_path.exists():
+        cfg = json.loads(mcp_config_path.read_text())
+    else:
+        mcp_config_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg = {}
+
+    servers = cfg.setdefault("mcpServers", {})
+    if "whatwasthat" in servers:
+        return False
+
+    servers["whatwasthat"] = {
+        "command": wwt_mcp_path,
+        "args": [],
+    }
+    mcp_config_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    return True
+
+
+def _is_agy_installed() -> bool:
+    """Antigravity (agy) 설치 여부 확인."""
+    import shutil
+    gemini_dir = Path.home() / ".gemini"
+    return bool(
+        shutil.which("agy")
+        or (gemini_dir / "config").is_dir()
+        or (gemini_dir / "antigravity-cli").is_dir()
+        or (gemini_dir / "antigravity").is_dir()
+        or (gemini_dir / "antigravity-ide").is_dir()
+    )
+
+
+_SUPPORTED_SOURCES: tuple[str, ...] = ("claude-code", "agy", "codex-cli")
 
 
 @app.command()
 def setup(
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        "-s",
+        help="특정 벤더만 설정 및 적재 (claude-code, agy, codex-cli). 미지정 시 전체 설정",
+    ),
     with_memory: bool = typer.Option(
         False,
         "--with-memory",
@@ -377,15 +437,24 @@ def setup(
         ),
     ),
 ) -> None:
-    """WWT 전체 설정 — DB 초기화 + Stop Hook + MCP 서버 등록."""
+    """WWT 설정 — DB 초기화 + Stop Hook + MCP 서버 등록 (벤더별 선택 가능)."""
     import json
+    import os
     import shutil
     import subprocess
+
+    selected_source = source if isinstance(source, str) else None
+    with_memory_enabled = with_memory if isinstance(with_memory, bool) else False
+    if selected_source is not None and selected_source not in _SUPPORTED_SOURCES:
+        raise typer.BadParameter(
+            f"source must be one of: {', '.join(_SUPPORTED_SOURCES)}",
+            param_hint="--source",
+        )
+    selected_sources = {selected_source} if selected_source else set(_SUPPORTED_SOURCES)
 
     config = _get_config()
 
     # 0. HuggingFace 경고 suppress
-    import os
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "0")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
@@ -401,14 +470,15 @@ def setup(
     raw_store.initialize()
     typer.echo("✓ DB 초기화 완료")
 
-    # 2. Stop Hook 스크립트 설치
-    hooks_dir = Path.home() / ".claude" / "hooks"
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook_script = hooks_dir / "wwt_auto_ingest.sh"
+    # 2~4. Claude Code Hook + MCP 등록
+    if "claude-code" in selected_sources:
+        hooks_dir = Path.home() / ".claude" / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        hook_script = hooks_dir / "wwt_auto_ingest.sh"
 
-    wwt_path = shutil.which("wwt") or "wwt"
+        wwt_path = shutil.which("wwt") or "wwt"
 
-    hook_content = f"""#!/bin/bash
+        hook_content = f"""#!/bin/bash
 INPUT=$(cat)
 LOG="$HOME/.wwt/ingest.log"
 TS=$(TZ=Asia/Seoul date +%Y-%m-%dT%H:%M:%S%z)
@@ -428,94 +498,76 @@ fi
 {wwt_path} enqueue "$TRANSCRIPT_PATH" --source claude-code >> "$LOG" 2>&1
 exit 0
 """
-    hook_script.write_text(hook_content)
-    hook_script.chmod(0o755)
-    typer.echo("✓ Stop Hook 스크립트 설치 완료")
+        hook_script.write_text(hook_content)
+        hook_script.chmod(0o755)
+        typer.echo("✓ Stop Hook 스크립트 설치 완료")
 
-    # 3. settings.json에 Stop Hook 등록
-    settings_path = Path.home() / ".claude" / "settings.json"
-    if settings_path.exists():
-        settings = json.loads(settings_path.read_text())
-    else:
-        settings = {}
+        settings_path = Path.home() / ".claude" / "settings.json"
+        if settings_path.exists():
+            settings = json.loads(settings_path.read_text())
+        else:
+            settings = {}
 
-    hooks = settings.setdefault("hooks", {})
-    stop_hooks = hooks.setdefault("Stop", [])
+        hooks = settings.setdefault("hooks", {})
+        stop_hooks = hooks.setdefault("Stop", [])
 
-    hook_cmd = f"bash {hook_script}"
-    already_registered = any(
-        hook_cmd in h.get("command", "")
-        for entry in stop_hooks
-        for h in entry.get("hooks", [])
-    )
-
-    if not already_registered:
-        stop_hooks.append({
-            "hooks": [{
-                "type": "command",
-                "command": hook_cmd,
-                "timeout": 15,
-                "async": True,
-            }]
-        })
-        settings_path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
-        typer.echo("✓ Stop Hook 등록 완료 (settings.json)")
-    else:
-        typer.echo("✓ Stop Hook 이미 등록됨")
-
-    # 4. MCP 서버 글로벌 등록
-    try:
-        result = subprocess.run(
-            ["claude", "mcp", "list", "--json"],
-            capture_output=True, text=True, timeout=10,
+        hook_cmd = f"bash {hook_script}"
+        already_registered = any(
+            hook_cmd in h.get("command", "")
+            for entry in stop_hooks
+            for h in entry.get("hooks", [])
         )
-        mcp_exists = "whatwasthat" in result.stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        mcp_exists = False
 
-    if not mcp_exists:
-        try:
-            wwt_mcp_path = shutil.which("wwt-mcp") or "wwt-mcp"
-            subprocess.run(
-                ["claude", "mcp", "add", "whatwasthat", "--scope", "user",
-                 "--", wwt_mcp_path],
-                timeout=10,
-            )
-            typer.echo("✓ MCP 서버 글로벌 등록 완료")
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            typer.echo("⚠ MCP 등록 실패 — 수동으로 실행: claude mcp add whatwasthat --scope user")
-    else:
-        typer.echo("✓ MCP 서버 이미 등록됨")
+        if not already_registered:
+            stop_hooks.append({
+                "hooks": [{
+                    "type": "command",
+                    "command": hook_cmd,
+                    "timeout": 15,
+                    "async": True,
+                }]
+            })
+            settings_path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+            typer.echo("✓ Stop Hook 등록 완료 (settings.json)")
+        else:
+            typer.echo("✓ Stop Hook 이미 등록됨")
 
-    # 4-2. Gemini CLI MCP 등록
-    if shutil.which("gemini"):
         try:
             result = subprocess.run(
-                ["gemini", "mcp", "list"],
+                ["claude", "mcp", "list", "--json"],
                 capture_output=True, text=True, timeout=10,
             )
-            gemini_mcp_exists = "whatwasthat" in result.stdout
+            mcp_exists = "whatwasthat" in result.stdout
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            gemini_mcp_exists = False
+            mcp_exists = False
 
-        if not gemini_mcp_exists:
+        if not mcp_exists:
             try:
                 wwt_mcp_path = shutil.which("wwt-mcp") or "wwt-mcp"
                 subprocess.run(
-                    ["gemini", "mcp", "add", "whatwasthat", wwt_mcp_path,
-                     "--scope", "user"],
+                    ["claude", "mcp", "add", "whatwasthat", "--scope", "user",
+                     "--", wwt_mcp_path],
                     timeout=10,
                 )
-                typer.echo("✓ Gemini CLI MCP 서버 등록 완료")
+                typer.echo("✓ MCP 서버 글로벌 등록 완료")
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 typer.echo(
-                    "⚠ Gemini MCP 등록 실패 — 수동: gemini mcp add whatwasthat wwt-mcp --scope user"
+                    "⚠ MCP 등록 실패 — 수동으로 실행: claude mcp add whatwasthat --scope user"
                 )
         else:
-            typer.echo("✓ Gemini CLI MCP 서버 이미 등록됨")
+            typer.echo("✓ MCP 서버 이미 등록됨")
+
+    # 4-2. Antigravity (agy) MCP 등록
+    if "agy" in selected_sources and (selected_source == "agy" or _is_agy_installed()):
+        wwt_mcp_path = shutil.which("wwt-mcp") or "wwt-mcp"
+        agy_mcp_config = Path.home() / ".gemini" / "config" / "mcp_config.json"
+        if _register_agy_mcp(agy_mcp_config, wwt_mcp_path):
+            typer.echo("✓ agy MCP 서버 등록 완료")
+        else:
+            typer.echo("✓ agy MCP 서버 이미 등록됨")
 
     # 4-3. Codex CLI MCP 등록
-    if shutil.which("codex"):
+    if "codex-cli" in selected_sources and shutil.which("codex"):
         try:
             result = subprocess.run(
                 ["codex", "mcp", "list"],
@@ -539,47 +591,55 @@ exit 0
         else:
             typer.echo("✓ Codex CLI MCP 서버 이미 등록됨")
 
-    # 5. Auto-ingest existing sessions per platform via the shared bulk helper.
-    # BM25 rebuild is deferred to the last platform call for efficiency.
-    _bulk_ingest_directory(
-        vector,
-        Path.home() / ".claude" / "projects",
-        patterns=["**/*.jsonl"],
-        label="Claude Code",
-        raw_store=raw_store,
-        rebuild_at_end=False,
-    )
-    _bulk_ingest_directory(
-        vector,
-        Path.home() / ".gemini" / "tmp",
-        patterns=["**/chats/*.json"],
-        label="Gemini CLI",
-        raw_store=raw_store,
-        rebuild_at_end=False,
-    )
-    _bulk_ingest_directory(
-        vector,
-        Path.home() / ".codex" / "sessions",
-        patterns=["**/*.jsonl"],
-        label="Codex CLI",
-        raw_store=raw_store,
-        rebuild_at_end=True,  # last platform: rebuild BM25 once at the very end
-    )
+    # 5. Auto-ingest existing sessions for selected platform(s) via shared bulk helper.
+    # BM25 rebuild is deferred to the last selected platform call for efficiency.
+    platform_ingest_specs = [
+        (
+            "claude-code",
+            Path.home() / ".claude" / "projects",
+            ["**/*.jsonl"],
+            "Claude Code",
+        ),
+        (
+            "agy",
+            Path.home() / ".gemini",
+            ["antigravity*/brain/*/.system_generated/logs/transcript*.jsonl"],
+            "agy",
+        ),
+        (
+            "codex-cli",
+            Path.home() / ".codex" / "sessions",
+            ["**/*.jsonl"],
+            "Codex CLI",
+        ),
+    ]
+    active_specs = [spec for spec in platform_ingest_specs if spec[0] in selected_sources]
+    for idx, (_src_key, directory, patterns, label) in enumerate(active_specs):
+        _bulk_ingest_directory(
+            vector,
+            directory,
+            patterns=patterns,
+            label=label,
+            raw_store=raw_store,
+            rebuild_at_end=(idx == len(active_specs) - 1),
+        )
 
-    # 6. Gemini CLI Hook 설치 (Gemini CLI가 설치된 경우)
-    gemini_dir = Path.home() / ".gemini"
-    if gemini_dir.is_dir():
+    # 6. Antigravity (agy) Hook 설치
+    if "agy" in selected_sources and (selected_source == "agy" or _is_agy_installed()):
         wwt_hooks = Path.home() / ".wwt" / "hooks"
-        _install_gemini_hook(wwt_hooks)
-        gemini_settings = gemini_dir / "settings.json"
-        if _register_gemini_hook(gemini_settings):
-            typer.echo("✓ Gemini CLI AfterAgent Hook 등록 완료")
+        _install_agy_hook(wwt_hooks)
+        agy_hooks = Path.home() / ".gemini" / "config" / "hooks.json"
+        if _register_agy_hook(agy_hooks):
+            typer.echo("✓ agy Stop Hook 등록 완료")
         else:
-            typer.echo("✓ Gemini CLI Hook 이미 등록됨")
+            typer.echo("✓ agy Hook 이미 등록됨")
 
-    # 7. Codex CLI Hook 설치 (Codex CLI가 설치된 경우)
+    # 7. Codex CLI Hook 설치
     codex_dir = Path.home() / ".codex"
-    if codex_dir.is_dir():
+    if "codex-cli" in selected_sources and (
+        selected_source == "codex-cli" or codex_dir.is_dir()
+    ):
+        codex_dir.mkdir(parents=True, exist_ok=True)
         wwt_hooks = Path.home() / ".wwt" / "hooks"
         _install_codex_hook(wwt_hooks)
 
@@ -613,16 +673,18 @@ exit 0
         else:
             typer.echo("✓ Codex CLI Hook 이미 등록됨")
 
-    # 8. (opt-in) 각 에이전트 전역 메모리에 WWT 사용 규칙 주입
-    if with_memory:
+    # 8. (opt-in) 선택한 에이전트 전역 메모리에 WWT 사용 규칙 주입
+    if with_memory_enabled:
         from whatwasthat.usage_guide import upsert_memory_block
 
         memory_targets = [
-            ("Claude Code", Path.home() / ".claude" / "CLAUDE.md"),
-            ("Gemini CLI", Path.home() / ".gemini" / "GEMINI.md"),
-            ("Codex CLI", Path.home() / ".codex" / "AGENTS.md"),
+            ("claude-code", "Claude Code", Path.home() / ".claude" / "CLAUDE.md"),
+            ("agy", "agy", Path.home() / ".gemini" / "GEMINI.md"),
+            ("codex-cli", "Codex CLI", Path.home() / ".codex" / "AGENTS.md"),
         ]
-        for label, target_path in memory_targets:
+        for src_key, label, target_path in memory_targets:
+            if src_key not in selected_sources:
+                continue
             status = upsert_memory_block(target_path)
             status_msg = {
                 "created": "생성",
@@ -638,13 +700,12 @@ exit 0
 @app.command()
 def enqueue(
     path: str = typer.Argument(help="Queue one transcript path for background ingestion"),
-    source: str = typer.Option(..., "--source", help="claude-code, gemini-cli, codex-cli"),
+    source: str = typer.Option(..., "--source", help="claude-code, agy, codex-cli"),
 ) -> None:
     """Queue a transcript and return without waiting for embedding."""
-    valid_sources = {"claude-code", "gemini-cli", "codex-cli"}
-    if source not in valid_sources:
+    if source not in _SUPPORTED_SOURCES:
         raise typer.BadParameter(
-            f"source must be one of: {', '.join(sorted(valid_sources))}",
+            f"source must be one of: {', '.join(_SUPPORTED_SOURCES)}",
             param_hint="--source",
         )
     config = _get_config()
@@ -853,7 +914,7 @@ def search(
     project: str = typer.Option(None, "--project", "-p", help="프로젝트 필터"),
     all_projects: bool = typer.Option(False, "--all", "-a", help="전체 프로젝트 검색"),
     source: str = typer.Option(
-        None, "--source", "-s", help="플랫폼 필터 (claude-code, gemini-cli, codex-cli)",
+        None, "--source", "-s", help="플랫폼 필터 (claude-code, agy, codex-cli)",
     ),
     branch: str = typer.Option(None, "--branch", "-b", help="Git 브랜치 필터"),
     mode: str = typer.Option(None, "--mode", "-m", help="검색 모드 (decision, code)"),
@@ -944,10 +1005,26 @@ def why(
 
 @app.command()
 def reset(
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        "-s",
+        help=(
+            "특정 벤더만 초기화 (예: claude-code, agy, codex-cli, gemini-cli). "
+            "미지정 시 전체 삭제"
+        ),
+    ),
     force: bool = typer.Option(False, "--force", "-f", help="확인 없이 즉시 삭제"),
 ) -> None:
-    """모든 적재 데이터 삭제 (벡터 DB + BM25 캐시 초기화)."""
+    """적재 데이터 삭제 — --source 미지정 시 전체 초기화, 지정 시 해당 벤더만 초기화."""
     import shutil as _shutil
+
+    force_enabled = force if isinstance(force, bool) else False
+    target_source: str | None = None
+    if isinstance(source, str):
+        target_source = source.strip()
+        if not target_source:
+            raise typer.BadParameter("source must not be empty", param_hint="--source")
 
     config = _get_config()
     from whatwasthat.storage.locking import InterProcessLock, write_lock
@@ -957,6 +1034,69 @@ def reset(
         typer.echo("Worker is running; wait for it to exit before resetting data.", err=True)
         raise typer.Exit(code=1)
     try:
+        if target_source is not None:
+            if not force_enabled:
+                confirm = typer.confirm(
+                    f"[{target_source}] 적재 데이터를 삭제합니다. 계속할까요?",
+                )
+                if not confirm:
+                    typer.echo("취소되었습니다.")
+                    return
+
+            from whatwasthat.ingest_queue import IngestQueue
+            from whatwasthat.storage.checkpoints import RemoteIngestCheckpointStore
+            from whatwasthat.storage.raw_store import RawSpanStore
+            from whatwasthat.storage.vector import VectorStore
+
+            deleted_chunks = 0
+            deleted_spans = 0
+            deleted_jobs = 0
+            deleted_checkpoints = 0
+            span_ids: set[str] = set()
+            session_ids: set[str] = set()
+
+            with write_lock(_data_dir(config)):
+                if config.chroma_path.exists():
+                    vector = VectorStore(config.chroma_path)
+                    vector.initialize()
+                    deleted_chunks, span_ids, session_ids = vector.delete_by_source(
+                        target_source,
+                        rebuild_bm25=True,
+                    )
+                if span_ids or session_ids:
+                    raw_store = RawSpanStore(_raw_spans_path(config))
+                    deleted_spans = raw_store.delete_spans(span_ids, session_ids=session_ids)
+                queue = IngestQueue(config.ingest_queue_path)
+                deleted_jobs = queue.delete_by_source(target_source)
+                checkpoints = RemoteIngestCheckpointStore(
+                    _data_dir(config) / "remote" / "checkpoints.db",
+                )
+                deleted_checkpoints = checkpoints.delete_by_source(target_source)
+
+            if (
+                deleted_chunks == 0
+                and deleted_spans == 0
+                and deleted_jobs == 0
+                and deleted_checkpoints == 0
+            ):
+                typer.echo(f"[{target_source}] 삭제할 적재 데이터가 없습니다.")
+                return
+
+            typer.echo(
+                f"✓ [{target_source}] 초기화 완료: "
+                f"{deleted_chunks} 청크, {deleted_spans} spans, {deleted_jobs} 큐 작업 삭제"
+                + (
+                    f", {deleted_checkpoints} 원격 체크포인트 삭제"
+                    if deleted_checkpoints
+                    else ""
+                ),
+            )
+            if target_source in _SUPPORTED_SOURCES:
+                typer.echo(f"  다시 적재하려면: wwt setup --source {target_source}")
+            else:
+                typer.echo("  다시 적재하려면: wwt setup 또는 wwt ingest <경로>")
+            return
+
         vector_dir = config.chroma_path
         raw_dir = _raw_spans_path(config).parent
         bm25_dir = config.bm25_index_path.parent
@@ -967,7 +1107,7 @@ def reset(
             typer.echo("삭제할 데이터가 없습니다.")
             return
 
-        if not force:
+        if not force_enabled:
             confirm = typer.confirm("모든 적재 데이터를 삭제합니다. 계속할까요?")
             if not confirm:
                 typer.echo("취소되었습니다.")

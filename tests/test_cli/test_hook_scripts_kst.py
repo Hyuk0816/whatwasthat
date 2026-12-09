@@ -13,13 +13,13 @@ def _assert_kst_script(content: str) -> None:
     assert ' ingest "$TRANSCRIPT_PATH"' not in content
 
 
-def test_install_gemini_hook_uses_kst_timestamp(tmp_path):
-    from whatwasthat.cli.app import _install_gemini_hook
+def test_install_agy_hook_uses_kst_timestamp(tmp_path):
+    from whatwasthat.cli.app import _install_agy_hook
 
     hooks_dir = tmp_path / "hooks"
     hooks_dir.mkdir()
 
-    script = _install_gemini_hook(hooks_dir)
+    script = _install_agy_hook(hooks_dir)
 
     _assert_kst_script(script.read_text())
 
@@ -63,8 +63,9 @@ def test_setup_creates_claude_hook_with_kst_timestamp(tmp_data_dir, monkeypatch)
     monkeypatch.setattr(app_module, "_bulk_ingest_directory", lambda *a, **k: None)
     monkeypatch.setattr("whatwasthat.storage.vector.VectorStore", _FakeVectorStore)
     monkeypatch.setattr("shutil.which", lambda name: None)
-    monkeypatch.setattr(app_module, "_install_gemini_hook", lambda *a, **k: Path("/tmp/noop"))
-    monkeypatch.setattr(app_module, "_register_gemini_hook", lambda *a, **k: False)
+    monkeypatch.setattr(app_module, "_install_agy_hook", lambda *a, **k: Path("/tmp/noop"))
+    monkeypatch.setattr(app_module, "_register_agy_hook", lambda *a, **k: False)
+    monkeypatch.setattr(app_module, "_register_agy_mcp", lambda *a, **k: False)
     monkeypatch.setattr(app_module, "_install_codex_hook", lambda *a, **k: Path("/tmp/noop"))
 
     fake_result = MagicMock()

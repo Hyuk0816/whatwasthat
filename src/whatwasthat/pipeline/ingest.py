@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from whatwasthat.models import Chunk, RawSpan
 from whatwasthat.pipeline.chunker import chunk_turns
-from whatwasthat.pipeline.parser import detect_parser
+from whatwasthat.pipeline.parser import detect_parser, resolve_session_id
 
 if TYPE_CHECKING:
     from whatwasthat.storage.raw_store import RawSpanStore
@@ -48,11 +48,12 @@ def prepare_transcript(path: Path) -> PreparedTranscript:
     turns = parser.parse_turns(resolved)
     if not turns:
         raise PermanentIngestError(f"no conversation turns parsed: {resolved}")
-    session_id = resolved.stem
+    meta = parser.parse_meta(resolved)
+    session_id = resolve_session_id(resolved, meta)
     spans, chunks = chunk_turns(
         turns,
         session_id=session_id,
-        meta=parser.parse_meta(resolved),
+        meta=meta,
     )
     if not chunks:
         raise PermanentIngestError(f"no searchable chunks produced: {resolved}")

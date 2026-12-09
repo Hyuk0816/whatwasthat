@@ -18,7 +18,7 @@
 ### Optional
 
 - **Claude Code**: For MCP integration
-- **Gemini CLI**: For Gemini session collection
+- **agy (Antigravity)**: For Antigravity session collection
 - **Codex CLI**: For Codex session collection
 - **Git**: For branch tracking (automatically detected)
 
@@ -118,7 +118,7 @@ wwt setup
 One-command setup that includes:
 1. Database initialization
 2. Stop Hook installation (auto-ingest on session end)
-3. MCP server registration (Claude Code, Gemini CLI, Codex CLI)
+3. MCP server registration (Claude Code, agy, Codex CLI)
 4. Hook registration in platform settings
 5. Auto-ingest of existing session logs
 
@@ -135,7 +135,7 @@ DB 초기화 중... (최초 실행 시 임베딩 모델 ~470MB 다운로드)
 ✓ Stop Hook 스크립트 설치 완료
 ✓ Stop Hook 등록 완료 (settings.json)
 ✓ MCP 서버 글로벌 등록 완료
-✓ Gemini CLI MCP 서버 등록 완료
+✓ agy MCP 서버 등록 완료
 ✓ Codex CLI MCP 서버 등록 완료
 
 [Claude Code] 120개 세션 적재 중...
@@ -165,7 +165,7 @@ Tell me: search_memory(query='recent work')
 
 If registered, returns results or "관련 기억을 찾지 못했습니다."
 
-#### From Gemini CLI
+#### From agy (Antigravity)
 
 Type: "What was that about recent work?"
 
@@ -177,8 +177,8 @@ Should trigger `search_memory` automatically.
 # Claude Code
 claude mcp list | grep whatwasthat
 
-# Gemini CLI
-gemini mcp list | grep whatwasthat
+# agy (Antigravity)
+cat ~/.gemini/config/mcp_config.json | grep whatwasthat
 
 # Codex CLI
 codex mcp list | grep whatwasthat
@@ -223,28 +223,26 @@ wwt setup  # Re-run to re-register
 claude mcp add whatwasthat --scope user -- wwt-mcp
 ```
 
-### Gemini CLI
+### agy (Antigravity)
 
 After `wwt setup`:
 
-1. AfterAgent Hook auto-installs and queues transcripts for the background worker
-2. MCP auto-registers
+1. Stop Hook auto-installs in `~/.gemini/config/hooks.json` and queues transcripts for the background worker
+2. MCP auto-registers in `~/.gemini/config/mcp_config.json`
 
 **Verify:**
 ```bash
-cat ~/.gemini/settings.json | grep -A10 "AfterAgent"
+cat ~/.gemini/config/hooks.json
 ```
 
 Should contain:
 ```json
 {
-  "hooks": {
-    "AfterAgent": [{
-      "matcher": "*",
-      "hooks": [{
-        "command": "bash ~/.wwt/hooks/gemini_ingest.sh",
-        "name": "wwt-ingest"
-      }]
+  "wwt-ingest": {
+    "Stop": [{
+      "type": "command",
+      "command": "bash ~/.wwt/hooks/agy_ingest.sh",
+      "timeout": 15
     }]
   }
 }
@@ -256,9 +254,7 @@ wwt setup  # Re-run
 ```
 
 **If MCP Not Available:**
-```bash
-gemini mcp add whatwasthat wwt-mcp --scope user
-```
+Verify `whatwasthat` is present under `mcpServers` in `~/.gemini/config/mcp_config.json` (or re-run `wwt setup`).
 
 ### Codex CLI
 
@@ -401,6 +397,12 @@ wwt reset --force
 wwt setup
 ```
 
+**To Reset / Re-setup a Single Vendor:**
+```bash
+wwt reset --source agy --force
+wwt setup --source agy
+```
+
 ## Uninstall
 
 ### Remove WWT
@@ -426,7 +428,7 @@ rm ~/.wwt/hooks/*.sh
 
 # Remove settings (manual editing required)
 # Edit ~/.claude/settings.json and remove wwt Stop Hook
-# Edit ~/.gemini/settings.json and remove wwt AfterAgent Hook
+# Edit ~/.gemini/config/hooks.json and remove wwt-ingest Stop Hook
 # Edit ~/.codex/hooks.json and remove wwt Stop Hook
 ```
 
@@ -590,7 +592,7 @@ wwt setup
 After installation:
 
 1. **Try CLI**: `wwt search "your query"`
-2. **Enable MCP**: Wait for Claude Code/Gemini to reconnect
+2. **Enable MCP**: Wait for Claude Code/agy to reconnect
 3. **Check hooks**: Run a session and verify auto-ingest
 4. **Read docs**: See [ARCHITECTURE.md](ARCHITECTURE.md) and [CLI_REFERENCE.md](CLI_REFERENCE.md)
 

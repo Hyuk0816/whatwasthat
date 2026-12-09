@@ -4,31 +4,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from whatwasthat.pipeline.parser import ClaudeCodeParser, CodexCliParser, GeminiCliParser
+from whatwasthat.pipeline.parser import AgyParser, ClaudeCodeParser, CodexCliParser
 from whatwasthat.remote.models import DiscoveredSession
 from whatwasthat.timeutil import kst_day_bounds, to_epoch
 
 _SOURCE_ROOTS: dict[str, Path] = {
     "claude-code": Path.home() / ".claude" / "projects",
-    "gemini-cli": Path.home() / ".gemini" / "tmp",
+    "agy": Path.home() / ".gemini",
     "codex-cli": Path.home() / ".codex" / "sessions",
 }
 
 _PARSERS = {
     "claude-code": ClaudeCodeParser(),
-    "gemini-cli": GeminiCliParser(),
+    "agy": AgyParser(),
     "codex-cli": CodexCliParser(),
 }
 
 
 def _infer_project(path: Path, source: str, root: Path) -> str:
-    if source == "gemini-cli":
-        try:
-            rel = path.relative_to(root)
-            if rel.parts:
-                return rel.parts[0]
-        except ValueError:
-            return ""
     return ""
 
 

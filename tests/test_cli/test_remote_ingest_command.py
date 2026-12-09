@@ -180,8 +180,8 @@ def test_remote_ingest_all_uses_source_without_project_filter(tmp_data_dir, monk
     runner = CliRunner()
     result = runner.invoke(
         app_module.app,
-        ["remote-ingest-all", "--env", "home", "--source", "gemini-cli"],
+        ["remote-ingest-all", "--env", "home", "--source", "agy"],
     )
 
     assert result.exit_code == 0, result.output
-    assert captured["collect"] == {"env": "home", "source": "gemini-cli"}
+    assert captured["collect"] == {"env": "home", "source": "agy"}

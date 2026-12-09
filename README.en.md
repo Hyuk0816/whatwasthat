@@ -6,7 +6,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-**Supported:** Claude Code · Gemini CLI · Codex CLI
+**Supported:** Claude Code · agy (Antigravity) · Codex CLI
 **[한국어 README](README.md)**
 
 ---
@@ -18,7 +18,7 @@ WWT collapses them into **one searchable brain** every agent can read from.
 
 ```
 Claude Code ─┐
-Gemini CLI  ─┼──→  one local index  ──→  any agent can recall
+agy         ─┼──→  one local index  ──→  any agent can recall
 Codex CLI   ─┘
 ```
 
@@ -82,7 +82,7 @@ wwt setup
 | Each agent forgets after every session | Permanent memory across all agents |
 | You re-explain context every session | Agent recalls the *why* automatically |
 | `.md` files pile up unread | Conversations themselves are the source of truth |
-| Claude can't see what Gemini did yesterday | Any agent reads any other's history |
+| Claude can't see what agy did yesterday | Any agent reads any other's history |
 
 ## Search modes
 
@@ -113,10 +113,10 @@ WWT:                        Found in [claude-code] infra-gateway (main) @ 2026-0
 
 **3. Both at once** — *Cross-platform AND cross-project*
 ```
-You (in project ml-pipeline, Gemini CLI):  "Why did we drop Kafka for NATS last month?"
-WWT search_decision:                       Found in [claude-code] data-platform @ 2026-03-15
-                                           → Decision made by Claude in another project,
-                                             now answerable from Gemini in this project.
+You (in project ml-pipeline, agy):  "Why did we drop Kafka for NATS last month?"
+WWT search_decision:                Found in [claude-code] data-platform @ 2026-03-15
+                                    → Decision made by Claude in another project,
+                                      now answerable from agy in this project.
 ```
 
 ## The memory you use most stays sharpest
@@ -140,7 +140,15 @@ pip install whatwasthat              # pip
 uv tool install whatwasthat          # uv (recommended)
 ```
 
-Then run `wwt setup` once. It registers the MCP server and installs the auto-capture hook for every agent already on your machine — Claude Code, Gemini CLI, Codex CLI. Re-runnable, idempotent.
+Then run `wwt setup` once. It registers the MCP server and installs the auto-capture hook for every agent already on your machine — Claude Code, agy, Codex CLI. Re-runnable, idempotent.
+
+To configure or reset a single vendor without touching others, pass `--source`:
+
+```bash
+wwt setup --source agy                 # register MCP/Hook + ingest agy only
+wwt reset --source agy --force         # clear agy data only (keeps other vendors)
+wwt reset --source gemini-cli --force  # clean up legacy vendor data only
+```
 
 ## Requirements
 

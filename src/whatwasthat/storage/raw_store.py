@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 from whatwasthat.models import CodeSnippet, RawSpan
@@ -125,6 +126,42 @@ class RawSpanStore:
                 "UPDATE raw_spans SET access_count = access_count + 1 WHERE id = ?",
                 (span_id,),
             )
+
+    def delete_spans(
+        self,
+        span_ids: Iterable[str] = (),
+        *,
+        session_ids: Iterable[str] = (),
+    ) -> int:
+        """지정한 span_id 및 session_id에 해당하는 원문 span을 삭제."""
+        if not self._db_path.exists():
+            return 0
+        span_list = list(dict.fromkeys(s for s in span_ids if s))
+        session_list = list(dict.fromkeys(s for s in session_ids if s))
+        if not span_list and not session_list:
+            return 0
+
+        self.initialize()
+        deleted = 0
+        batch_size = 500
+        with self._connect() as conn:
+            for i in range(0, len(span_list), batch_size):
+                batch = span_list[i : i + batch_size]
+                placeholders = ",".join("?" for _ in batch)
+                cursor = conn.execute(
+                    f"DELETE FROM raw_spans WHERE id IN ({placeholders})",
+                    batch,
+                )
+                deleted += cursor.rowcount
+            for i in range(0, len(session_list), batch_size):
+                batch = session_list[i : i + batch_size]
+                placeholders = ",".join("?" for _ in batch)
+                cursor = conn.execute(
+                    f"DELETE FROM raw_spans WHERE session_id IN ({placeholders})",
+                    batch,
+                )
+                deleted += cursor.rowcount
+        return deleted
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)

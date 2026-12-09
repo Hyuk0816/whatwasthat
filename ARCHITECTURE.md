@@ -2,7 +2,7 @@
 
 ## System Overview
 
-WWT (What Was That?) is a semantic search engine for AI conversation logs. It automatically parses, chunks, embeds, and indexes conversation histories from Claude Code, Gemini CLI, and Codex CLI.
+WWT (What Was That?) is a semantic search engine for AI conversation logs. It automatically parses, chunks, embeds, and indexes conversation histories from Claude Code, agy (Antigravity), and Codex CLI.
 
 ```
 ┌────────────────────────────────────────────────────────────┐
@@ -10,9 +10,9 @@ WWT (What Was That?) is a semantic search engine for AI conversation logs. It au
 ├────────────┬──────────────────────────┬───────────────────┤
 │ CLI (typer) │  MCP Server (FastMCP)   │  Auto-Ingest Hook │
 │  - search  │  - search_memory        │  - Stop Hook      │
-│  - ingest  │  - search_all           │  - AfterAgent Hook│
-│  - enqueue │  - search_decision      │  - queue only     │
-│  - worker  │  - ingest_session       │                   │
+│  - ingest  │  - search_all           │  - queue only     │
+│  - enqueue │  - search_decision      │  - agy/Claude/    │
+│  - worker  │  - ingest_session       │    Codex          │
 └────────────┴──────────────────────────┴───────────────────┘
               │                    │                  │
               └────────────────────┼──────────────────┘
@@ -22,7 +22,7 @@ WWT (What Was That?) is a semantic search engine for AI conversation logs. It au
          ├──────────────────────────────────────────────┤
          │  Parser (Detect 3 formats)                   │
          │  ├─ ClaudeCodeParser (JSONL)                │
-         │  ├─ GeminiCliParser (JSON + JSONL)          │
+         │  ├─ AgyParser (JSONL + summaries DB)        │
          │  └─ CodexCliParser (JSONL + RolloutItem)    │
          │                                              │
          │  Chunker (Multi-granularity, 3 scales)      │
@@ -103,11 +103,11 @@ Claude Code (~/.claude/projects/)
    ├─ sessionId, cwd, gitBranch, timestamp
    └─ Repeat per turn
 
-Gemini CLI (~/.gemini/tmp/)
-├─ JSON: [session]/chats/[id].json
-│  ├─ sessionId, startTime
-│  └─ messages[]: {type: "user"|"gemini", content: str, timestamp}
-└─ JSONL: Alternative format with session_metadata
+agy / Antigravity (~/.gemini/antigravity*/brain/)
+└─ [conversation-id]/.system_generated/logs/transcript_full.jsonl (fallback: transcript.jsonl)
+   ├─ type: "USER_INPUT" | "PLANNER_RESPONSE" (with text content)
+   ├─ step_index, source, created_at, content
+   └─ Workspace metadata resolved from sibling conversation_summaries.db
 
 Codex CLI (~/.codex/sessions/)
 └─ [session].jsonl
@@ -122,11 +122,11 @@ Codex CLI (~/.codex/sessions/)
 
 **Parser Detection** (`detect_parser(file_path: Path) -> SessionParser | None`)
 
-Tries parsers in order: `[CodexCliParser, GeminiCliParser, ClaudeCodeParser]`
+Tries parsers in order: `[CodexCliParser, AgyParser, ClaudeCodeParser]`
 
 Each parser checks file format markers:
 - **CodexCliParser**: `session_meta` + `event_msg` objects
-- **GeminiCliParser**: `messages` array OR `session_metadata` + `content` list
+- **AgyParser**: `step_index` / `source` + Antigravity step types (`USER_INPUT`, `PLANNER_RESPONSE`, etc.)
 - **ClaudeCodeParser**: `sessionId` field OR `type` in ("user", "assistant")
 
 **Content Cleaning** (`_clean_content(text: str, role: str) -> str`)
@@ -212,7 +212,7 @@ The prefix scheme (`tp` / `c` / `outline`) guarantees no collisions across granu
   "project":        str,            # From cwd basename
   "project_path":   str,            # Full cwd
   "git_branch":     str,
-  "source":         str,            # "claude-code" | "gemini-cli" | "codex-cli"
+  "source":         str,            # "claude-code" | "agy" | "codex-cli"
   "timestamp":      str,            # ISO format
   "code_count":     int,            # # of snippets in span
   "code_languages": list[str],      # Sorted unique languages

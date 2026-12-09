@@ -127,7 +127,7 @@ def search_memory(
       → query='recent technical decisions and architecture choices'
     - 모호한 과거 회수 — "그때 그거 뭐였지?", "이전에 어떻게 했지?",
       "지난번에 뭐라고 했지?"
-    - 크로스 에이전트 — "codex/claude/gemini에서 작업한거 파악해",
+    - 크로스 에이전트 — "codex/claude/agy에서 작업한거 파악해",
       "어제 Codex로 한 작업 보여줘" → source 파라미터 지정
     - 크로스 브랜치 — "feature/auth 브랜치에서 했던 작업" → git_branch 지정
     - 특정 날짜 — "어제 뭐 했지?", "2026-04-11에 작업한 것" → date='YYYY-MM-DD'
@@ -143,7 +143,7 @@ def search_memory(
         cwd: 현재 작업 디렉토리 — project 미지정 시 프로젝트명 자동 감지용.
             agent가 자기 작업 디렉토리를 전달하세요.
         source: 플랫폼 필터 — "claude-code" (Claude Code),
-            "gemini-cli" (Gemini CLI), "codex-cli" (Codex CLI).
+            "agy" (Antigravity), "codex-cli" (Codex CLI).
             크로스 에이전트 회수 시 반드시 지정하세요.
         git_branch: 특정 Git 브랜치로 필터링 (예: "main", "feature/auth").
         date: 날짜 필터 "YYYY-MM-DD" 포맷 (Asia/Seoul 기준).
@@ -254,7 +254,7 @@ def search_decision(
         query: 의사결정 검색 쿼리 (예: "왜 Redis를 선택했지?", "DB를 바꾼 이유").
         project: 특정 프로젝트명으로 필터링. 미지정 시 cwd에서 자동 추출.
         cwd: 현재 작업 디렉토리 — project 미지정 시 프로젝트명 자동 감지용.
-        source: 플랫폼 필터 — "claude-code", "gemini-cli", "codex-cli".
+        source: 플랫폼 필터 — "claude-code", "agy", "codex-cli".
         git_branch: 특정 Git 브랜치로 필터링.
         date: 날짜 필터 "YYYY-MM-DD" 포맷 (Asia/Seoul 기준).
     """
@@ -460,7 +460,7 @@ def ingest_session(path: str) -> str:
     from pathlib import Path
 
     from whatwasthat.pipeline.chunker import chunk_turns
-    from whatwasthat.pipeline.parser import detect_parser
+    from whatwasthat.pipeline.parser import detect_parser, resolve_session_id
 
     file_path = Path(path).expanduser()
     if file_path.is_dir():
@@ -468,21 +468,27 @@ def ingest_session(path: str) -> str:
         meta_map: dict = {}
         for f in sorted(file_path.rglob("*")):
             if f.is_file() and f.suffix in (".jsonl", ".json"):
+                if f.name == "transcript.jsonl":
+                    full_sibling = f.with_name("transcript_full.jsonl")
+                    if full_sibling.is_file() and full_sibling.stat().st_size > 0:
+                        continue
                 parser = detect_parser(f)
                 if parser is None:
                     continue
-                sid = f.stem
                 turns = parser.parse_turns(f)
                 if turns:
+                    meta = parser.parse_meta(f)
+                    sid = resolve_session_id(f, meta)
                     sessions[sid] = turns
-                    meta_map[sid] = parser.parse_meta(f)
+                    meta_map[sid] = meta
     else:
         parser = detect_parser(file_path)
         if parser is None:
             return f"지원하지 않는 파일 형식: {file_path}"
-        sid = file_path.stem
+        meta = parser.parse_meta(file_path)
+        sid = resolve_session_id(file_path, meta)
         sessions = {sid: parser.parse_turns(file_path)}
-        meta_map = {sid: parser.parse_meta(file_path)}
+        meta_map = {sid: meta}
 
     total_chunks = 0
     total_spans = 0
